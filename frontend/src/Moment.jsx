@@ -9,7 +9,8 @@ const KINDS = {
 };
 
 /** Who was asked to help in the half hour on screen, grouped by kind. */
-export default function Moment({ slot }) {
+export default function Moment({ slot, unpaid }) {
+  const price = (gbp) => (unpaid ? 'Unpaid' : pounds(gbp));
   const groups = Object.entries(KINDS)
     .map(([kind, [name, verb]]) => {
       const uses = slot.uses.filter((use) => use.kind === kind);
@@ -50,7 +51,7 @@ export default function Moment({ slot }) {
                         ))}
                       </small>
                     </span>
-                    <span>{pounds(group.cost)}</span>
+                    <span>{price(group.cost)}</span>
                   </summary>
                   <table>
                     <tbody>
@@ -58,7 +59,7 @@ export default function Moment({ slot }) {
                         <tr key={use.id}>
                           <th scope="row">{use.name.split(', ')[1]}</th>
                           <td>{use.kw} kW</td>
-                          <td>{use.responded ? pounds(use.cost_gbp) : 'No response'}</td>
+                          <td>{use.responded ? price(use.cost_gbp) : 'No response'}</td>
                           <td>{use.responded ? carbon(use.carbon_kg) : ''}</td>
                         </tr>
                       ))}

@@ -1,6 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { get } from './api.js';
+import ActivityLog from './ActivityLog.jsx';
+import Agents from './Agents.jsx';
 import DayChart from './DayChart.jsx';
+import History from './History.jsx';
 import Moment from './Moment.jsx';
 import Story from './Story.jsx';
 import Town from './Town.jsx';
@@ -29,9 +32,12 @@ function timeOver({ over_before: before, over_after: after }) {
 export default function App() {
   const [source, setSource] = useState('recorded');
   const [days, setDays] = useState(null);
-  const [settings, setSettings] = useState({ day: null, carbon_price: 100, margin_pct: 3, seed: 2 });
+  const [settings, setSettings] = useState({ day: null, carbon_price: 100, margin_pct: 3, mode: 'auto', seed: 2 });
   const [run, setRun] = useState(null);
   const [test, setTest] = useState(null);
+  const [canReword, setCanReword] = useState(false);
+  const [reworded, setReworded] = useState(null);
+  const headline = useRef(null);
   const [at, setAt] = useState(FIRST);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -71,6 +77,7 @@ export default function App() {
         const dates = list.days.map((d) => d.date);
         setDays(dates);
         setTest(result);
+        setCanReword(list.reword);
         // The busiest recorded day, or the latest live one.
         const first = source === 'recorded' ? '2026-12-07' : dates.at(-1);
         setSettings((s) => ({ ...s, day: dates.includes(first) ? first : dates.at(-1) }));
@@ -91,8 +98,13 @@ export default function App() {
     get('run', { source, ...settings }, control.signal)
       .then((result) => {
         setRun(result);
+        setReworded(null);
         setAt((now) => (result.date !== run?.date ? busiest(result.slots) : now));
         setLoading(false);
+        if (!canReword) return;
+        get('reword', { source, ...settings }, control.signal)
+          .then(({ texts }) => setReworded(texts))
+          .catch(() => {}); // the agents' own words stay
       })
       .catch((e) => {
         if (e.name === 'AbortError') return;
@@ -106,7 +118,7 @@ export default function App() {
   const set = (key) => (event) =>
     setSettings((s) => ({
       ...s,
-      [key]: key === 'day' ? event.target.value : Number(event.target.value),
+      [key]: ['day', 'mode'].includes(key) ? event.target.value : Number(event.target.value),
     }));
 
   const changeSource = (event) => {
@@ -115,7 +127,15 @@ export default function App() {
     setSource(event.target.value);
   };
 
+  const openDay = (day) => {
+    setPlaying(false);
+    setSettings((s) => ({ ...s, day }));
+    window.scrollTo(0, 0);
+    headline.current.focus();
+  };
+
   const slot = run?.slots[at];
+  const emergency = run?.summary.mode === 'emergency';
 
   return (
     <div className={loading && run ? 'page stale' : 'page'} aria-busy={loading}>
@@ -137,7 +157,13 @@ export default function App() {
             </select>
           </label>
         </div>
-        {run ? <Story run={run} /> : <h1>{error ? 'The plan could not load.' : 'Planning the day…'}</h1>}
+        <div ref={headline} tabIndex={-1} className="headline">
+          {run ? (
+            <Story run={run} />
+          ) : (
+            <h1>{error ? 'The plan could not load.' : 'Planning the day…'}</h1>
+          )}
+        </div>
         {error && (
           <div role="alert">
             <p>
@@ -160,70 +186,85 @@ export default function App() {
 
       {run && (
         <>
-          <div className="stage">
-            <Town run={run} at={at} />
-            <DayChart run={run} at={at} first={FIRST} onMove={move} playing={playing} />
-          </div>
+          <div className="day">
+            <div className="stage">
+              <Town run={run} at={at} />
+              <DayChart run={run} at={at} first={FIRST} onMove={move} playing={playing} />
+            </div>
 
-          <div className="player">
-            <button type="button" onClick={play} aria-label={playing ? 'Pause' : 'Play the day'}>
-              <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
-                <path d={playing ? 'M3 1h4v16H3zM11 1h4v16h-4z' : 'M3 1l14 8-14 8z'} />
-              </svg>
-              <span>{playing ? 'Pause' : 'Play the day'}</span>
-            </button>
-            <input
-              type="range"
-              min={FIRST}
-              max={LAST}
-              value={at}
-              onChange={(event) => move(Number(event.target.value))}
-              style={{ '--strip': strip(FIRST, LAST) }}
-              aria-label="Time of day"
-              aria-valuetext={`${slot.time}, ${number(slot.after_kw)} kW`}
-            />
-            <output aria-live="off">{slot.time}</output>
-          </div>
+            <div className="player">
+              <button type="button" onClick={play} aria-label={playing ? 'Pause' : 'Play the day'}>
+                <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+                  <path d={playing ? 'M3 1h4v16H3zM11 1h4v16h-4z' : 'M3 1l14 8-14 8z'} />
+                </svg>
+                <span>{playing ? 'Pause' : 'Play the day'}</span>
+              </button>
+              <input
+                type="range"
+                min={FIRST}
+                max={LAST}
+                value={at}
+                onChange={(event) => move(Number(event.target.value))}
+                style={{ '--strip': strip(FIRST, LAST) }}
+                aria-label="Time of day"
+                aria-valuetext={`${slot.time}, ${number(slot.after_kw)} kW`}
+              />
+              <output aria-live="off">{slot.time}</output>
+            </div>
 
-          <div className="below">
-            <Moment slot={slot} />
-            <section className="result">
-              <h2>By the end of the day</h2>
-              <dl>
-                <div>
-                  <dt>Time over the limit</dt>
-                  <dd>{timeOver(run.summary)}</dd>
-                </div>
-                <div>
-                  <dt>Paid to device owners</dt>
-                  <dd>{run.summary.cost_gbp ? pounds(run.summary.cost_gbp) : 'Nothing'}</dd>
-                </div>
-                {run.summary.missed > 0 && (
+            <div className="below">
+              <Moment slot={slot} unpaid={emergency} />
+              <section className="result">
+                <h2>By the end of the day</h2>
+                <dl>
                   <div>
-                    <dt>Requests not answered</dt>
-                    <dd>
-                      {run.summary.missed} of {run.summary.asked}
-                    </dd>
+                    <dt>Time over the limit</dt>
+                    <dd>{timeOver(run.summary)}</dd>
                   </div>
-                )}
-                <div>
-                  <dt>Carbon</dt>
-                  <dd>{carbon(run.summary.carbon_kg)}</dd>
-                </div>
-              </dl>
-              <p>
-                <strong>Real:</strong> national demand, scaled down to one feeder, and carbon
-                intensity. <strong>Simulated:</strong> the feeder, the {run.summary.fleet} devices,
-                their prices and whether they respond.
-              </p>
-              {run.solver.timed_out && (
+                  <div>
+                    <dt>Paid to device owners</dt>
+                    <dd>{run.summary.cost_gbp ? pounds(run.summary.cost_gbp) : 'Nothing'}</dd>
+                  </div>
+                  {run.summary.mode && (
+                    <div>
+                      <dt>Mode</dt>
+                      <dd>{emergency ? 'Emergency' : 'Incentive'}</dd>
+                    </div>
+                  )}
+                  {run.summary.missed > 0 && (
+                    <div>
+                      <dt>Requests not answered</dt>
+                      <dd>
+                        {run.summary.missed} of {run.summary.asked}
+                      </dd>
+                    </div>
+                  )}
+                  <div>
+                    <dt>Carbon</dt>
+                    <dd>{carbon(run.summary.carbon_kg)}</dd>
+                  </div>
+                </dl>
                 <p>
-                  The planner ran out of time. A better plan could cost up to {run.solver.gap_pct}%
-                  less.
+                  <strong>Real:</strong> national demand, scaled down to one feeder, and carbon
+                  intensity. <strong>Simulated:</strong> the feeder, the {run.summary.fleet} devices,
+                  their prices and whether they respond.
                 </p>
-              )}
-            </section>
+              </section>
+            </div>
+
+            <Agents run={run} at={at} reworded={reworded} />
+            <ActivityLog run={run} at={at} />
           </div>
+
+          {days && (
+            <History
+              days={days}
+              source={source}
+              settings={settings}
+              ready={!loading}
+              onOpen={openDay}
+            />
+          )}
 
           <form onSubmit={(event) => event.preventDefault()}>
             <h2>Change the plan</h2>
@@ -254,12 +295,24 @@ export default function App() {
                 ))}
               </select>
             </label>
+            <label>
+              Mode
+              <select value={settings.mode} onChange={set('mode')}>
+                <option value="auto">Automatic</option>
+                <option value="incentive">Incentive, paid</option>
+                <option value="emergency">Emergency, unpaid</option>
+              </select>
+            </label>
             <button
               type="button"
               onClick={() => setSettings((s) => ({ ...s, seed: (s.seed % 9999) + 1 }))}
             >
               Try another street
             </button>
+            <p>
+              Automatic turns to emergency mode when the forecast is {number(run.emergency_kw)} kW or
+              more over the limit. Emergency mode calls the fastest devices first and pays nobody.
+            </p>
           </form>
 
           <div className="notes">

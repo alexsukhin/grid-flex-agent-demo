@@ -20,7 +20,7 @@ export default function Story({ run }) {
       <span>
         {!s.asked && 'The forecast missed it, so nobody is called.'}
         {s.asked > 0 && !s.helped && 'None of the devices called respond.'}
-        {s.helped > 0 && !s.over_after && `${people} ${step} it under, for ${pounds(s.cost_gbp)} and ${carbon(s.carbon_kg).replaceAll(' ', '\u00a0')} carbon.`}
+        {s.helped > 0 && !s.over_after && `${people} ${step} it under${s.mode === 'emergency' ? '. In an emergency, nobody is paid' : `, for ${pounds(s.cost_gbp)} and ${carbon(s.carbon_kg).replaceAll(' ', '\u00a0')} carbon`}.`}
         {s.helped > 0 &&
           s.over_after > 0 &&
           `${people} ${s.helped === 1 ? 'steps' : 'step'} in, and the worst is now ${number(s.worst_after_kw)} kW over.`}
