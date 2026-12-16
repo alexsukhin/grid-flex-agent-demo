@@ -1,8 +1,11 @@
 # Grid Flex
 
-Grid Flex plans an evening on one electricity feeder. At 14:00 it forecasts the load up to 22:00,
-picks which batteries, EV chargers, heat pumps, cold stores and generators to call on so the feeder
-stays under its limit, then shows what happened, what it cost and what it did to carbon.
+Three software agents keep one electricity feeder under its limit. At 14:00 the prediction agent
+forecasts the evening, the optimisation agent picks which batteries, EV chargers, heat pumps, cold
+stores and generators to call on, and the dispatch agent sends the orders. The page then replays the
+evening and shows what happened, what it cost and what it did to carbon.
+
+The agents are ordinary programs that forecast, optimise and send messages. None is a language model.
 
 Built for the AI Agent Hackathon x DEG finalist round.
 [Watch the original demo on YouTube](https://www.youtube.com/watch?v=Fs1ccy__-T8). The video shows
@@ -15,8 +18,8 @@ the hackathon version, before this rebuild.
 | Real | Simulated |
 | --- | --- |
 | National demand for Great Britain, every half hour | The feeder and its 15,000 kW limit |
-| Carbon intensity of the national grid, forecast and actual | The devices, their names, sizes and prices |
-| Market price (recorded and returned by the API, but not used to choose devices) | Whether each device responds |
+| Carbon intensity of the national grid, forecast and actual | The devices, their names, sizes, prices and response times |
+| Market price (recorded, but not used to choose devices) | Whether each device responds |
 
 National demand is scaled down so that 38,500 MW would exactly fill the feeder. A real
 neighbourhood would have a different shape of day.
@@ -45,25 +48,57 @@ http://localhost:5114.
 
 Run the tests from `backend` with `../.venv/Scripts/python -m pytest`.
 
+![What each agent did, with its decisions explained in plain words](docs/agents.png)
+
 ## How it works
 
-1. **Forecast** (`gridflex/forecast.py`). Takes yesterday's load at the same time and shifts it by how
-   far today has been running above or below yesterday. The shift is smoothed, and kept up to date with
-   every half hour seen before 14:00. Nothing after 14:00 is used.
-2. **Choose** (`gridflex/optimise.py`). Every half hour from 14:00 to 22:00 is planned together as a
-   mixed-integer programme. It finds the cheapest set of devices that covers the expected overload
-   plus a safety margin. Cost is the device's price plus its carbon at a chosen price per tonne. Each
-   device has a limit on how long it can help, and counts for its size times its reliability. If the
-   fleet is too small, the plan says how much is missing.
-3. **Ask** (`gridflex/dispatch.py`). Writes Beckn-style discover, confirm and status messages. They go
-   to a stand-in inside the program, not to a real network.
-4. **See what happened** (`gridflex/run.py`). The real demand for that evening is replayed, and some
-   simulated devices fail to respond. The same settings give the same devices and responses every time.
+`gridflex/run.py` runs the agents in this order. Each one, in `gridflex/agents`, takes plain inputs,
+returns a result and writes to a shared log.
+
+1. **Prediction agent** forecasts the load. It takes yesterday's load at the same time and shifts it by
+   how far today has been running above or below yesterday. Nothing after 14:00 is used. It asks for
+   enough help to bring the forecast, plus a safety margin, under the limit.
+2. **Dispatch agent** sends a *discover* message. Only devices named in the reply can be chosen.
+3. **Optimisation agent** decides the mode, raises warnings and chooses devices. Every half hour up to
+   22:00 is planned together as a mixed-integer programme. Each device has a limit on how long it can
+   help, and counts for its size times its reliability.
+4. **Dispatch agent** sends a *confirm* message with the order.
+5. The real demand for that evening is replayed, and some simulated devices fail to respond. The
+   dispatch agent logs who answered, and the prediction agent logs when load crosses the limit.
+6. At 22:00 the **dispatch agent** sends a *status* message to ask what was delivered, and the
+   **prediction agent** checks its forecast against the real load.
+
+The messages follow the Beckn style. They go to a stand-in inside the program, not to a real network.
+The activity log on the page shows every entry, with the full messages. Days that need no help
+send no messages.
+
+### Incentive and emergency modes
+
+| | Incentive | Emergency |
+| --- | --- | --- |
+| Used when the forecast is | less than 4,000 kW over the limit | 4,000 kW or more over the limit |
+| Chooses | the cheapest devices, counting carbon | the fastest devices, ignoring price and carbon |
+| Leaves out | nothing | devices slower than 60 seconds |
+| Pays device owners | yes | no |
+| Order priority | normal | highest |
+
+The rule and the unpaid emergencies come from the hackathon version. The largest overload forecast in
+the recorded days is 1,527 kW, so the automatic rule never reaches emergency mode on them. You can
+choose either mode by hand to compare them.
+
+The optimisation agent warns when no devices are found, when they cannot cover the need, when the
+search is cut short and, in an emergency, when devices are slow.
+
+Past overloads are called minor below 500 kW, moderate below 1,000 kW and severe above that. The
+hackathon version used 5,000 and 10,000 kW, for random loads that went about ten times further over.
+
+### The solver
 
 The solver makes a quick plan first: it solves the problem allowing fractions of a device, keeps the
 whole ones and fills the rest greedily. The fractional answer also gives a floor that no plan can beat.
 If the quick plan is within 1.5% of that floor, it is used. If not, the HiGHS solver searches for a
-better one for up to 10 seconds, and the cheaper plan wins. If time runs out, the page says so.
+better one for up to 10 seconds, and the cheaper plan wins. If time runs out, the log warns about it.
+In an emergency the same solver minimises response time, and stops within 10% of the fastest plan.
 
 `backend/main.py` serves the API with FastAPI. The page is React with hand-written SVG and CSS.
 
@@ -104,23 +139,32 @@ At the default margin, 7 of the 11 days that would have gone over stayed under. 
 | £100 per tonne (default) | £4,861 | 996 kg less |
 | £500 per tonne | £4,914 | 1,122 kg less |
 
+**Modes.** The same 13 days with each mode set by hand, at the default margin:
+
+| Mode | Hours over the limit | Paid | Carbon |
+| --- | --- | --- | --- |
+| Incentive | 6 | £4,677 | 1,030 kg less |
+| Emergency | 4.5 | nothing | 73 kg more |
+
+At incentive prices, the emergency plans would have cost £8,681.
+
 **Solver.** Ten half hours planned together, median of three runs:
 
 | Devices | Time | Furthest from the best possible cost |
 | --- | --- | --- |
-| 48 | 0.35 s | 1.11% |
-| 200 | 0.01 s | 0.81% |
-| 1,000 | 0.09 s | 0.13% |
-| 10,000 | 3.35 s | under 0.01% |
+| 48 | 0.41 s | 1.11% |
+| 200 | 0.02 s | 0.81% |
+| 1,000 | 0.10 s | 0.13% |
+| 10,000 | 2.94 s | under 0.01% |
 
-Large fleets are quicker because the quick plan is already close enough. Across 260 planned days with
+Large fleets are quicker because the quick plan is already close enough. Across 286 planned days with
 48 devices, none reached the 10-second limit. On small cases the tests compare the solver with trying
 every combination.
 
 ## Limits
 
 - Demand that is put off comes back later. The carbon figures allow for this, but the load chart does not.
-- Device prices, sizes and reliability are invented, so the costs show how the method behaves, not what
+- Device prices, sizes, response times and reliability are invented, so the costs show how the method behaves, not what
   a real network would pay.
 - Two weeks in one winter month is a small test. The safety margin was not tuned on separate data.
 - Carbon savings assume that batteries charge from 02:00 to 05:00 and lose 12%, that other devices catch
@@ -131,8 +175,8 @@ every combination.
 Two extras are off by default and **have not been tested against a real service**:
 
 - `BECKN_URL` sends the messages to a Beckn sandbox instead of the stand-in.
-- `LLM_API_KEY` and `LLM_BASE_URL` let `/api/reword` reword the summary with a language model. The page
-  does not use it.
+- `LLM_API_KEY` and `LLM_BASE_URL` let a language model reword the agents' explanations. The page then
+  says so. Without them, the explanations are fixed templates filled with the day's numbers.
 
 ## Data credits
 
