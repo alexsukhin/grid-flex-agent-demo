@@ -5,7 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
@@ -22,6 +22,19 @@ app.add_middleware(
     allow_methods=["GET"],
 )
 source = Source()
+
+REPEATABLE = {"/api/days", "/api/run", "/api/summary", "/api/backtest"}
+
+
+@app.middleware("http")
+async def let_host_reuse_answers(request: Request, call_next):
+    """The recorded days never change, so a host such as Vercel can work each answer out once."""
+    response = await call_next(request)
+    recorded = request.query_params.get("source", "recorded") == "recorded"
+    if request.url.path in REPEATABLE and recorded and response.status_code == 200:
+        response.headers["CDN-Cache-Control"] = "max-age=86400"
+    return response
+
 
 SourceName = Literal["recorded", "live"]
 

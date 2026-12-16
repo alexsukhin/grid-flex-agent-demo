@@ -1,0 +1,6 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "fastapi",
+  "regions": ["lhr1"],
+  "buildCommand": "cd frontend && bun install --frozen-lockfile && bun run build && rm -rf node_modules"
+}

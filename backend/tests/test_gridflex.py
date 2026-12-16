@@ -348,3 +348,11 @@ def test_api_reports_live_failure(monkeypatch):
     response = TestClient(main.app).get("/api/run", params={"source": "live"})
     assert response.status_code == 503
     assert response.json()["detail"] == "The live data services did not answer."
+
+
+def test_only_recorded_answers_are_reused(monkeypatch):
+    client = TestClient(main.app)
+    assert client.get("/api/days").headers["cdn-cache-control"] == "max-age=86400"
+    assert "cdn-cache-control" not in client.get("/api/run?day=1999-01-01").headers
+    monkeypatch.setattr(main.source, "days", lambda name: DAYS)
+    assert "cdn-cache-control" not in client.get("/api/days?source=live").headers
