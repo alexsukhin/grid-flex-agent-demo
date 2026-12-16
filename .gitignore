@@ -5,3 +5,6 @@ __pycache__/
 .vscode/
 .idea/
 .venv/
+.pytest_cache/
+node_modules/
+dist/
