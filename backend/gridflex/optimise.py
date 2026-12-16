@@ -52,6 +52,7 @@ def solve(
     carbon: dict[int, list[float]],
     carbon_price: float = 0,
     time_limit: float = TIME_LIMIT,
+    max_gap: float = GAP,
 ) -> Plan:
     started = time.perf_counter()
     slots = [s for s, kw in need_kw.items() if kw > 0]
@@ -96,11 +97,11 @@ def solve(
         raise RuntimeError(f"No plan found: {relaxed.message}")
     uses = fill(fleet, need_kw, carbon, carbon_price, whole(relaxed.x))
     found, floor, timed_out = total(uses), relaxed.fun, False
-    if found - floor > GAP * abs(found):
+    if found - floor > max_gap * abs(found):
         result = milp(
             **problem,
             integrality=[1] * (n * m) + [0] * m,
-            options={"mip_rel_gap": GAP, "time_limit": time_limit},
+            options={"mip_rel_gap": max_gap, "time_limit": time_limit},
         )
         timed_out = result.status == 1
         floor = max(floor, result.mip_dual_bound or -np.inf)

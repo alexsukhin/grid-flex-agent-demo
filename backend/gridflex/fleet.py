@@ -15,6 +15,15 @@ KINDS = {
     "generator": ("Diesel generator", (200, 600), (15, 24), (6, 12), (0.96, 0.99), 0.10),
 }
 
+# Seconds to respond. Only emergency mode uses these.
+RESPONSE_S = {
+    "battery": (1, 4),
+    "ev": (5, 30),
+    "heat_pump": (30, 90),
+    "cold_store": (15, 60),
+    "generator": (10, 45),
+}
+
 PLACES = (
     "Alder Road", "Brook Lane", "Canal Street", "Dean Hill", "Elm Grove", "Ferry Road",
     "Garth Lane", "Hawthorn Way", "Ivy Bank", "Kiln Lane", "Lock Side", "Mill Road",
@@ -35,6 +44,7 @@ class Device:
     price_p: float
     max_slots: int
     reliability: float  # chance of responding in any half hour
+    response_s: int
 
     @property
     def expected_kw(self) -> float:
@@ -51,15 +61,18 @@ def build_fleet(seed: int, size: int = 48) -> list[Device]:
     for i, kind in enumerate(kinds):
         label, capacity, price, slots, reliability, _ = KINDS[kind]
         place = places[i % len(places)]
+        id = f"{kind}-{i + 1:03d}"
         fleet.append(
             Device(
-                id=f"{kind}-{i + 1:03d}",
+                id=id,
                 name=f"{label}, {place}",
                 kind=kind,
                 capacity_kw=rng.randrange(capacity[0], capacity[1] + 1, 10),
                 price_p=round(rng.uniform(*price), 1),
                 max_slots=rng.randint(*slots),
                 reliability=round(rng.uniform(*reliability), 2),
+                # Drawn separately, so adding it did not change the fleets.
+                response_s=random.Random(f"response-{seed}-{id}").randint(*RESPONSE_S[kind]),
             )
         )
     return fleet

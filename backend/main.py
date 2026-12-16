@@ -5,14 +5,15 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from gridflex.data import DataError, Source
-from gridflex.explain import explain, llm_ready, reword
+from gridflex.explain import llm_ready, reword
+from gridflex.feeder import ISSUED, LAST
 from gridflex.forecast import backtest
-from gridflex.run import DEFAULTS, ISSUED, LAST, feeder_loads, run_day
+from gridflex.run import DEFAULTS, feeder_loads, run_day
 
 app = FastAPI(title="Grid Flex")
 app.add_middleware(
@@ -33,23 +34,14 @@ def load(name: str):
 
 
 @lru_cache(maxsize=256)
-def cached_run(days: tuple, index: int, seed: int, carbon_price: float, margin_pct: float) -> dict:
-    run = run_day(list(days), index, seed, carbon_price, margin_pct)
-    return run | {"text": explain(run)}
-
-
-def find_run(name: str, day: str | None, seed: int, carbon_price: float, margin_pct: float) -> dict:
-    days = load(name)
-    dates = [d.date for d in days]
-    if day is not None and day not in dates[1:]:
-        raise HTTPException(404, "That day is not available.")
-    index = dates.index(day) if day else len(days) - 1
-    return cached_run(tuple(days), index, seed, carbon_price, margin_pct)
+def cached_run(days: tuple, index: int, *settings) -> dict:
+    return run_day(list(days), index, *settings)
 
 
 Seed = Annotated[int, Query(ge=0, le=9999)]
 CarbonPrice = Annotated[float, Query(ge=0, le=2000)]
 Margin = Annotated[float, Query(ge=0, le=10)]
+Mode = Literal["auto", "incentive", "emergency"]
 
 
 @app.get("/api/days")
@@ -63,26 +55,41 @@ def get_days(source: SourceName = "recorded") -> dict:
     }
 
 
-@app.get("/api/run")
-def get_run(
+def find_run(
     source: SourceName = "recorded",
     day: str | None = None,
     seed: Seed = DEFAULTS["seed"],
     carbon_price: CarbonPrice = DEFAULTS["carbon_price"],
     margin_pct: Margin = DEFAULTS["margin_pct"],
+    mode: Mode = DEFAULTS["mode"],
 ) -> dict:
-    return find_run(source, day, seed, carbon_price, margin_pct)
+    days = load(source)
+    dates = [d.date for d in days]
+    if day is not None and day not in dates[1:]:
+        raise HTTPException(404, "That day is not available.")
+    index = dates.index(day) if day else len(days) - 1
+    return cached_run(tuple(days), index, seed, carbon_price, margin_pct, mode)
+
+
+Run = Annotated[dict, Depends(find_run)]
+
+
+@app.get("/api/run")
+def get_run(run: Run) -> dict:
+    return run
+
+
+@app.get("/api/summary")
+def get_summary(run: Run) -> dict:
+    """One line of the history. The page asks for one day at a time."""
+    return {"date": run["date"], "limit_kw": run["limit_kw"]} | run["summary"]
 
 
 @app.get("/api/reword")
-def get_reword(
-    source: SourceName = "recorded",
-    day: str | None = None,
-    seed: Seed = DEFAULTS["seed"],
-    carbon_price: CarbonPrice = DEFAULTS["carbon_price"],
-    margin_pct: Margin = DEFAULTS["margin_pct"],
-) -> dict:
-    return {"text": reword(find_run(source, day, seed, carbon_price, margin_pct)["text"])}
+def get_reword(run: Run) -> dict:
+    """Each step in a language model's words, or null where it is off or failed."""
+    emergency = run["summary"]["mode"] == "emergency"
+    return {"texts": [reword(step["text"], emergency) for step in run["steps"]]}
 
 
 @app.get("/api/backtest")

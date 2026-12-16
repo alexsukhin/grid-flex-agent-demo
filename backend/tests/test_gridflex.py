@@ -1,4 +1,5 @@
 import random
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -6,12 +7,16 @@ from fastapi.testclient import TestClient
 
 import main
 from gridflex.data import SLOTS, DataError, Source, build_days, load_recorded, slot_of, slot_time
-from gridflex.dispatch import SandboxNetwork, dispatch
+from gridflex.agents import OptimisationAgent
+from gridflex.agents.network import SandboxNetwork
+from gridflex.agents.optimisation import EMERGENCY_KW, TOO_SLOW_S
 from gridflex.explain import reword
+from gridflex.feeder import ISSUED, LAST, LIMIT_KW
 from gridflex.fleet import build_fleet, carbon_change
 from gridflex.forecast import SameTimeYesterday, Smoothing, backtest, forecast_day
 from gridflex.optimise import GAP, brute_force, fill, objective, solve
-from gridflex.run import ISSUED, LAST, LIMIT_KW, feeder_loads, run_day
+from gridflex.log import Log
+from gridflex.run import feeder_loads, run_day
 
 DAYS = load_recorded()
 
@@ -119,7 +124,7 @@ def test_no_time_to_search_still_gives_a_good_plan(size, need_kw, timed_out):
     rng = random.Random(1)
     need = {s: need_kw for s in range(30, 40)}
     carbon = {s: [rng.uniform(-100, 300) for _ in fleet] for s in need}
-    plan = solve(fleet, need, carbon, 100, time_limit=0)
+    plan = solve(fleet, need, carbon, 100, time_limit=0.01)
     assert plan.timed_out == timed_out
     assert plan.gap < (0.1 if timed_out else GAP)
     assert max(plan.shortfall_kw.values()) < 1e-6
@@ -183,13 +188,127 @@ def test_a_quiet_day_finishes_without_an_overload():
 # Messages and wording
 
 
+def entries(run, *actions):
+    return [e for e in run["log"] if e["action"] in actions]
+
+
+def messages(run):
+    return [e["action"] for e in run["log"] if e["action"].endswith(("_sent", "_received"))]
+
+
+ROUND = [f"{step}_{way}" for step in ("discover", "confirm", "status") for way in ("sent", "received")]
+
+
 def test_sandbox_failure_falls_back_and_says_so():
     client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(500)))
-    result = dispatch(
-        build_fleet(1), {34: [0]}, "2026-12-07", "key", "14:00", SandboxNetwork("http://x", client)
-    )
-    assert "did not answer" in result["via"]
-    assert [m["action"] for m in result["messages"]] == ["discover", "confirm", "status"]
+    run = run_day(DAYS, index_of("2026-12-09"), network=SandboxNetwork("http://x", client))
+    assert run["network"] == "local stand-in"
+    assert "did not answer" in entries(run, "stand_in_used")[0]["text"]
+    assert messages(run) == ROUND
+
+
+def test_sandbox_with_unknown_devices_falls_back():
+    reply = {"message": {"catalogs": [{"beckn:items": [{"beckn:id": "someone-else"}]}]}}
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=reply)))
+    run = run_day(DAYS, index_of("2026-12-09"), network=SandboxNetwork("http://x", client))
+    assert "listed none of these devices" in entries(run, "stand_in_used")[0]["text"]
+    assert run["summary"]["asked"] > 0
+
+
+# Agents, log and modes
+
+
+def test_log_follows_the_agents_in_order():
+    run = run_day(DAYS, index_of("2026-12-07"))
+    planning = [(e["agent"], e["action"]) for e in run["log"] if e["slot"] == ISSUED][:8]
+    assert planning == [
+        ("prediction", "telemetry_read"),
+        ("prediction", "overload_detected"),
+        ("dispatch", "discover_sent"),
+        ("dispatch", "discover_received"),
+        ("optimisation", "mode_selected"),
+        ("optimisation", "devices_selected"),
+        ("dispatch", "confirm_sent"),
+        ("dispatch", "confirm_received"),
+    ]
+    slots = [e["slot"] for e in run["log"]]
+    assert slots == sorted(slots)
+    assert messages(run) == ROUND
+
+
+def test_log_matches_what_happened():
+    run = run_day(DAYS, index_of("2026-12-07"))
+    used = [s for s in run["slots"] if s["uses"]]
+    called = entries(run, "devices_called")
+    assert [e["time"] for e in called] == [s["time"] for s in used]
+    for entry, slot in zip(called, used):
+        assert {c["id"]: c["answered"] for c in entry["details"]["called"]} == {
+            u["id"]: u["responded"] for u in slot["uses"]
+        }
+        assert entry["warning"] == any(not u["responded"] for u in slot["uses"])
+    order = entries(run, "confirm_sent")[0]["details"]["message"]["order"]
+    assert {i["beckn:orderedItem"] for i in order["beckn:orderItems"]} == {
+        u["id"] for s in used for u in s["uses"]
+    }
+    settled = entries(run, "status_received")[0]["details"]["message"]["order"]
+    assert settled["beckn:payment"]["amount"] == run["summary"]["cost_gbp"]
+
+
+def test_a_missed_overload_is_logged_and_sends_no_messages():
+    run = run_day(DAYS, index_of("2026-12-13"))
+    assert messages(run) == []
+    assert run["summary"]["mode"] is None
+    crossed = entries(run, "limit_crossed")
+    assert crossed and all(e["warning"] for e in crossed)
+    assert entries(run, "forecast_checked")
+
+
+def test_emergency_rule():
+    agent = OptimisationAgent(Log())
+    assert agent.pick_mode(EMERGENCY_KW - 1, "auto") == "incentive"
+    assert agent.pick_mode(EMERGENCY_KW, "auto") == "emergency"
+    assert agent.pick_mode(0, "emergency") == "emergency"
+    assert agent.pick_mode(9_999, "incentive") == "incentive"
+
+
+def test_a_very_large_overload_becomes_an_emergency():
+    busy = DAYS[:6] + [replace(DAYS[6], demand_mw=[mw * 1.2 for mw in DAYS[6].demand_mw])]
+    run = run_day(busy, 6)
+    assert run["summary"]["mode"] == "emergency"
+    assert entries(run, "insufficient_total_capacity")
+
+
+def test_emergency_plan_is_close_to_the_fastest():
+    run = run_day(DAYS, index_of("2026-12-07"), mode="emergency")
+    assert not run["solver"]["timed_out"]
+    assert run["solver"]["gap_pct"] <= 10
+
+
+def test_emergency_is_unpaid_and_faster():
+    index = index_of("2026-12-09")
+    paid, urgent = (run_day(DAYS, index, mode=mode) for mode in ("incentive", "emergency"))
+    assert paid["summary"]["cost_gbp"] > 0 and paid["summary"]["unpaid_gbp"] == 0
+    assert urgent["summary"]["cost_gbp"] == 0 and urgent["summary"]["unpaid_gbp"] > 0
+    order = entries(urgent, "confirm_sent")[0]["details"]["message"]["order"]
+    assert "beckn:payment" not in order
+    assert order["beckn:orderAttributes"]["beckn:priority"] == "highest"
+    assert "£" not in " ".join(s["text"] for s in urgent["steps"])
+
+    def seconds(run):
+        chosen = entries(run, "devices_selected")[0]["details"]["selected"]
+        assert chosen
+        return [d["responds_in_s"] for d in chosen]
+
+    assert max(seconds(urgent)) <= TOO_SLOW_S
+    assert sum(seconds(urgent)) / len(seconds(urgent)) < sum(seconds(paid)) / len(seconds(paid))
+
+
+def test_every_day_is_explained_without_a_key(monkeypatch):
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    for date in ("2026-12-05", "2026-12-09", "2026-12-13"):
+        steps = run_day(DAYS, index_of(date))["steps"]
+        assert {s["agent"] for s in steps} == {"prediction", "optimisation", "dispatch"}
+        assert all(s["text"] and s["waiting"] for s in steps)
 
 
 def test_rewording_is_optional(monkeypatch):
@@ -200,8 +319,8 @@ def test_rewording_is_optional(monkeypatch):
     reply = {"choices": [{"message": {"content": " Shorter. "}}]}
     good = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=reply)))
     bad = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(429)))
-    assert reword("text", good) == "Shorter."
-    assert reword("text", bad) is None
+    assert reword("text", client=good) == "Shorter."
+    assert reword("text", client=bad) is None
 
 
 # API
@@ -212,7 +331,11 @@ def test_api():
     days = client.get("/api/days").json()["days"]
     assert len(days) == 13
     run = client.get("/api/run", params={"day": "2026-12-07"}).json()
-    assert run["date"] == "2026-12-07" and "1,332 kW" in run["text"]
+    assert run["date"] == "2026-12-07" and len(run["steps"]) == 4
+    line = client.get("/api/summary", params={"day": "2026-12-07"}).json()
+    assert line["severity"] == "severe" and line["over_after"] == 0
+    assert client.get("/api/reword").json()["texts"][0] is None
+    assert client.get("/api/run", params={"mode": "panic"}).status_code == 422
     assert client.get("/api/run", params={"day": "2026-12-01"}).status_code == 404
     assert client.get("/api/run", params={"seed": -1}).status_code == 422
 

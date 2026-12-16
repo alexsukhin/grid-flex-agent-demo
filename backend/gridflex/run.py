@@ -1,23 +1,18 @@
-"""One day, start to finish: forecast, plan, ask, and see what happened.
+"""One day, start to finish: the agents plan at 14:00, then the real evening is replayed.
 
 Everything is a pure function of the day's data and the settings, so a run can be repeated.
 """
 
+from .agents import DispatchAgent, OptimisationAgent, PredictionAgent
+from .agents.optimisation import EMERGENCY_KW
 from .data import SLOTS, Day, slot_time
-from .dispatch import dispatch
+from .explain import steps
+from .feeder import ISSUED, KW_PER_MW, LATE, LIMIT_KW, OVERNIGHT, SETTLED
 from .fleet import build_fleet, carbon_change, responds
-from .forecast import forecast_day
-from .optimise import HOURS, solve
+from .log import Log
+from .optimise import HOURS
 
-# The feeder is invented. National demand is scaled so that 38,500 MW would fill it.
-LIMIT_KW = 15_000
-KW_PER_MW = LIMIT_KW / 38_500
-ISSUED = 28  # the plan is made at 14:00
-LAST = 43  # and covers every half hour up to 22:00
-OVERNIGHT = range(4, 10)  # 02:00 to 05:00, when batteries charge
-LATE = range(44, 48)  # 22:00 to 24:00, when delayed use happens
-
-DEFAULTS = {"seed": 2, "carbon_price": 100, "margin_pct": 3.0, "fleet_size": 48}
+DEFAULTS = {"seed": 2, "carbon_price": 100, "margin_pct": 3.0, "mode": "auto", "fleet_size": 48}
 
 
 def feeder_loads(days: list[Day]) -> list[list[float]]:
@@ -33,40 +28,65 @@ def carbon_table(fleet, values, overnight: float, slots) -> dict[int, list[float
     return {s: [carbon_change(d, values[s], overnight, late) for d in fleet] for s in slots}
 
 
+def severity(over_kw: float) -> str | None:
+    """The first version used 5,000 and 10,000 kW, for random loads ten times further over."""
+    if over_kw <= 0:
+        return None
+    return "severe" if over_kw >= 1000 else "moderate" if over_kw >= 500 else "minor"
+
+
 def run_day(
     days: list[Day],
     index: int,
     seed: int = DEFAULTS["seed"],
     carbon_price: float = DEFAULTS["carbon_price"],
     margin_pct: float = DEFAULTS["margin_pct"],
+    mode: str = DEFAULTS["mode"],
     fleet_size: int = DEFAULTS["fleet_size"],
+    network=None,
 ) -> dict:
     if not 0 < index < len(days):
         raise ValueError("The first day only provides history for the forecast.")
     day = days[index]
     loads = feeder_loads(days)
     load = loads[index]
-
-    forecast = forecast_day(loads, index, ISSUED, LAST)
-    margin = LIMIT_KW * margin_pct / 100
-    need = {s: max(0.0, kw + margin - LIMIT_KW) for s, kw in forecast.items()}
-
     fleet = build_fleet(seed, fleet_size)
     overnight = mean(day.carbon_actual, OVERNIGHT)  # already known by 14:00
-    expected_carbon = carbon_table(fleet, day.carbon_forecast, overnight, forecast)
-    plan = solve(fleet, need, expected_carbon, carbon_price)
-    planned = [(fleet[i], expected_carbon[s][i]) for s, used in plan.uses.items() for i in used]
-    key = f"{day.date}|{seed}|{carbon_price}|{margin_pct}|{fleet_size}"
-    messages = dispatch(fleet, plan.uses, day.date, key, slot_time(ISSUED))
+
+    log = Log()
+    key = f"{day.date}|{seed}|{carbon_price}|{margin_pct}|{mode}|{fleet_size}"
+    predictor, optimiser = PredictionAgent(log), OptimisationAgent(log)
+    dispatcher = DispatchAgent(log, fleet, day.date, key, network)
+
+    for s in range(ISSUED):
+        predictor.watch(s, load[s])
+    prediction = predictor.predict(loads, index, margin_pct)
+    choice, planned_g = None, 0.0
+    if any(prediction.need_kw.values()):
+        devices = dispatcher.discover()
+        carbon = carbon_table(devices, day.carbon_forecast, overnight, prediction.kw)
+        choice = optimiser.choose(devices, prediction, carbon, carbon_price, mode)
+        planned_g = sum(
+            devices[i].capacity_kw * HOURS * carbon[s][i]
+            for s, used in choice.plan.uses.items()
+            for i in used
+        )
+        if choice.orders:
+            dispatcher.confirm(choice, prediction)
 
     # What happened: real demand, and simulated devices that sometimes fail to respond.
-    actual_carbon = carbon_table(fleet, day.carbon_actual, overnight, range(SLOTS))
-    slots = []
+    called = {}
+    if choice:
+        called = {s: [choice.devices[i] for i in used] for s, used in choice.plan.uses.items()}
+    slots, unpaid = [], 0.0
     for s in range(SLOTS):
+        chosen = called.get(s, [])
+        carbon = carbon_table(chosen, day.carbon_actual, overnight, [s])[s]
         uses = []
-        for i in plan.uses.get(s, []):
-            device = fleet[i]
+        for device, grams in zip(chosen, carbon):
             kwh = device.capacity_kw * HOURS if responds(seed, day.date, device, s) else 0.0
+            worth = round(kwh * device.price_p / 100, 2)
+            unpaid += 0 if choice.paid else worth
             uses.append(
                 {
                     "id": device.id,
@@ -74,64 +94,79 @@ def run_day(
                     "kind": device.kind,
                     "kw": device.capacity_kw,
                     "responded": kwh > 0,
-                    "price_p": device.price_p,
-                    "cost_gbp": round(kwh * device.price_p / 100, 2),
-                    "carbon_kg": round(kwh * actual_carbon[s][i] / 1000, 1),
+                    "cost_gbp": worth if choice.paid else 0.0,
+                    "carbon_kg": round(kwh * grams / 1000, 1),
                 }
             )
         uses.sort(key=lambda u: (-u["kw"], u["id"]))
         removed = sum(u["kw"] for u in uses if u["responded"])
+        after = round(load[s]) - removed
+        if uses:
+            dispatcher.report(s, uses, after)
+        if s == SETTLED:
+            predictor.review(prediction, load)
+        if s >= ISSUED:
+            predictor.watch(s, after)
         slots.append(
             {
                 "time": slot_time(s),
                 "load_kw": round(load[s]),
-                "forecast_kw": round(forecast[s]) if s in forecast else None,
-                "need_kw": round(need.get(s, 0)),
-                "short_kw": round(plan.shortfall_kw.get(s, 0)),
+                "forecast_kw": round(prediction.kw[s]) if s in prediction.kw else None,
                 "removed_kw": removed,
-                "after_kw": round(load[s] - removed),
-                "cost_gbp": round(sum(u["cost_gbp"] for u in uses), 2),
-                "carbon_kg": round(sum(u["carbon_kg"] for u in uses), 1),
-                "price_gbp_mwh": day.price[s],
-                "grid_carbon": day.carbon_actual[s],
+                "after_kw": after,
                 "uses": uses,
             }
         )
 
-    over = lambda k: [x for x in slots if x[k] > LIMIT_KW]  # noqa: E731
+    before = [x["load_kw"] - LIMIT_KW for x in slots if x["load_kw"] > LIMIT_KW]
+    still = [x["after_kw"] - LIMIT_KW for x in slots if x["after_kw"] > LIMIT_KW]
+    uses = [u for x in slots for u in x["uses"]]
+    peak = max(slots, key=lambda x: x["load_kw"])
+    summary = {
+        "peak_kw": peak["load_kw"],
+        "peak_time": peak["time"],
+        "severity": severity(peak["load_kw"] - LIMIT_KW),
+        "mode": choice.mode if choice else None,
+        "over_before": len(before),
+        "over_after": len(still),
+        "worst_after_kw": max(still, default=0),
+        "removed_kwh": sum(x["removed_kw"] for x in slots) * HOURS,
+        "fleet": len(fleet),
+        "devices": len({u["id"] for u in uses}),
+        "helped": len({u["id"] for u in uses if u["responded"]}),
+        "asked": len(uses),
+        "missed": sum(not u["responded"] for u in uses),
+        "cost_gbp": round(sum(u["cost_gbp"] for u in uses), 2),
+        "unpaid_gbp": round(unpaid, 2),  # what an emergency would have cost at incentive prices
+        "carbon_kg": round(sum(u["carbon_kg"] for u in uses), 1),
+        # The plan itself: every device answering, at the forecast carbon intensity.
+        "offered_gbp": round(choice.offered_gbp, 2) if choice else 0.0,
+        "planned_carbon_kg": round(planned_g / 1000, 1),
+        "forecast_over_kw": round(max(0, prediction.over_kw)),
+    }
+    if choice and choice.orders:
+        dispatcher.settle(summary, choice.paid)
+
     return {
         "date": day.date,
         "settings": {
             "seed": seed,
             "carbon_price": carbon_price,
             "margin_pct": margin_pct,
+            "mode": mode,
             "fleet_size": fleet_size,
         },
         "limit_kw": LIMIT_KW,
-        "issued": slot_time(ISSUED),
-        "until": slot_time(LAST + 1),
+        "emergency_kw": EMERGENCY_KW,
+        "network": dispatcher.network.name,
         "fleet": [{"id": d.id, "name": d.name, "kind": d.kind, "kw": d.capacity_kw} for d in fleet],
         "slots": slots,
-        "summary": {
-            "peak_kw": max(x["load_kw"] for x in slots),
-            "peak_time": max(slots, key=lambda x: x["load_kw"])["time"],
-            "peak_after_kw": max(x["after_kw"] for x in slots),
-            "over_before": len(over("load_kw")),
-            "over_after": len(over("after_kw")),
-            "worst_after_kw": max([x["after_kw"] - LIMIT_KW for x in over("after_kw")], default=0),
-            "removed_kwh": sum(x["removed_kw"] for x in slots) * HOURS,
-            "devices": len({i for chosen in plan.uses.values() for i in chosen}),
-            "fleet": len(fleet),
-            "helped": len({u["id"] for x in slots for u in x["uses"] if u["responded"]}),
-            "asked": sum(len(x["uses"]) for x in slots),
-            "missed": sum(not u["responded"] for x in slots for u in x["uses"]),
-            "short_kw": round(max(plan.shortfall_kw.values(), default=0)),
-            "cost_gbp": round(sum(x["cost_gbp"] for x in slots), 2),
-            "carbon_kg": round(sum(x["carbon_kg"] for x in slots), 1),
-            # If every device responded, at the forecast carbon intensity.
-            "planned_cost_gbp": round(sum(d.capacity_kw * HOURS * d.price_p for d, _ in planned) / 100, 2),
-            "planned_carbon_kg": round(sum(d.capacity_kw * HOURS * g for d, g in planned) / 1000, 1),
+        "summary": summary,
+        "solver": {
+            "timed_out": bool(choice and choice.plan.timed_out),
+            "gap_pct": round(choice.plan.gap * 100, 2) if choice else 0.0,
         },
-        "solver": {"timed_out": plan.timed_out, "gap_pct": round(plan.gap * 100, 2)},
-        "dispatch": messages,
+        # The sort is stable, so entries from the same half hour keep their order.
+        "log": sorted(log.entries, key=lambda e: e["slot"]),
+        "steps": steps(prediction, choice, summary, margin_pct, carbon_price),
     }
