@@ -10,7 +10,7 @@ from gridflex.dispatch import SandboxNetwork, dispatch
 from gridflex.explain import reword
 from gridflex.fleet import build_fleet, carbon_change
 from gridflex.forecast import SameTimeYesterday, Smoothing, backtest, forecast_day
-from gridflex.optimise import GAP, brute_force, solve
+from gridflex.optimise import GAP, brute_force, fill, objective, solve
 from gridflex.run import ISSUED, LAST, LIMIT_KW, feeder_loads, run_day
 
 DAYS = load_recorded()
@@ -99,6 +99,32 @@ def test_matches_brute_force(seed, carbon_price):
     best = brute_force(fleet, need, carbon, carbon_price)
     found = solve(fleet, need, carbon, carbon_price).objective_p
     assert best - 1e-6 <= found <= best + abs(best) * GAP + 1e-6
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_fallback_is_safe_on_small_cases(seed):
+    fleet, need, carbon = small_case(seed)
+    best = brute_force(fleet, need, carbon, 100)
+    uses = fill(fleet, need, carbon, 100, {s: [] for s in need})
+    assert objective(fleet, need, carbon, 100, uses) >= best - 1e-6
+    for i, device in enumerate(fleet):
+        assert sum(i in used for used in uses.values()) <= device.max_slots
+    for used in uses.values():
+        assert len(set(used)) == len(used)
+
+
+@pytest.mark.parametrize("size, need_kw, timed_out", [(48, 900.0, True), (1000, 12_000.0, False)])
+def test_no_time_to_search_still_gives_a_good_plan(size, need_kw, timed_out):
+    fleet = build_fleet(2, size)
+    rng = random.Random(1)
+    need = {s: need_kw for s in range(30, 40)}
+    carbon = {s: [rng.uniform(-100, 300) for _ in fleet] for s in need}
+    plan = solve(fleet, need, carbon, 100, time_limit=0)
+    assert plan.timed_out == timed_out
+    assert plan.gap < (0.1 if timed_out else GAP)
+    assert max(plan.shortfall_kw.values()) < 1e-6
+    for i, device in enumerate(fleet):
+        assert sum(i in used for used in plan.uses.values()) <= device.max_slots
 
 
 def test_respects_device_limits_and_reports_shortfall():

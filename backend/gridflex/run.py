@@ -122,6 +122,7 @@ def run_day(
             "removed_kwh": sum(x["removed_kw"] for x in slots) * HOURS,
             "devices": len({i for chosen in plan.uses.values() for i in chosen}),
             "fleet": len(fleet),
+            "helped": len({u["id"] for x in slots for u in x["uses"] if u["responded"]}),
             "asked": sum(len(x["uses"]) for x in slots),
             "missed": sum(not u["responded"] for x in slots for u in x["uses"]),
             "short_kw": round(max(plan.shortfall_kw.values(), default=0)),
@@ -131,5 +132,6 @@ def run_day(
             "planned_cost_gbp": round(sum(d.capacity_kw * HOURS * d.price_p for d, _ in planned) / 100, 2),
             "planned_carbon_kg": round(sum(d.capacity_kw * HOURS * g for d, g in planned) / 1000, 1),
         },
+        "solver": {"timed_out": plan.timed_out, "gap_pct": round(plan.gap * 100, 2)},
         "dispatch": messages,
     }
