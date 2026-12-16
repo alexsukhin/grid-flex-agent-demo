@@ -1,7 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import '@fontsource-variable/red-hat-display';
-import '@fontsource-variable/red-hat-text';
+import '@fontsource-variable/big-shoulders-display';
+import '@fontsource-variable/overpass';
 import './index.css';
 import App from './App.jsx';
 

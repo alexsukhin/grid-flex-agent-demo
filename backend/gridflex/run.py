@@ -110,6 +110,7 @@ def run_day(
         "limit_kw": LIMIT_KW,
         "issued": slot_time(ISSUED),
         "until": slot_time(LAST + 1),
+        "fleet": [{"id": d.id, "name": d.name, "kind": d.kind, "kw": d.capacity_kw} for d in fleet],
         "slots": slots,
         "summary": {
             "peak_kw": max(x["load_kw"] for x in slots),

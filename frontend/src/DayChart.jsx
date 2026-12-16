@@ -1,138 +1,124 @@
-import { useEffect, useRef, useState } from 'react';
 import { number } from './format.js';
+import { useWidth } from './useWidth.js';
 
-const HEIGHT = 330;
-const TOP = 26;
-const BOTTOM = 30;
-const STEP = 2000;
+const LOW = 10_000;
+const HIGH = 17_000;
 
-function useWidth() {
-  const ref = useRef(null);
-  const [width, setWidth] = useState(900);
-  useEffect(() => {
-    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
-    observer.observe(ref.current);
-    return () => observer.disconnect();
-  }, []);
-  return [ref, width];
-}
-
-/** The stretches of the load line above the limit, cut exactly where it crosses. */
-function stretchesOver(slots, limit) {
-  const stretches = [];
-  let current = null;
-  slots.forEach((slot, i) => {
-    const previous = slots[i - 1];
-    const over = slot.load_kw > limit;
-    const wasOver = previous && previous.load_kw > limit;
-    if (previous && over !== wasOver) {
-      const share = (limit - previous.load_kw) / (slot.load_kw - previous.load_kw);
-      const crossing = [i - 1 + share, limit];
-      if (over) current = [crossing];
-      else {
-        stretches.push([...current, crossing]);
-        current = null;
-      }
+/** Split a line wherever it crosses the limit, so each part can be drawn in its own colour. */
+function split(points, limit) {
+  const parts = [];
+  points.forEach(([i, kw], n) => {
+    const over = kw > limit;
+    const part = parts.at(-1);
+    if (!part) parts.push({ over, points: [[i, kw]] });
+    else if (part.over === over) part.points.push([i, kw]);
+    else {
+      const [j, before] = points[n - 1];
+      const crossing = [j + (limit - before) / (kw - before), limit];
+      part.points.push(crossing);
+      parts.push({ over, points: [crossing, [i, kw]] });
     }
-    if (over) (current ??= []).push([i, slot.load_kw]);
   });
-  if (current) stretches.push(current);
-  return stretches;
+  return parts;
 }
 
-export default function DayChart({ run, at, onMove }) {
-  const [ref, width] = useWidth();
+export default function DayChart({ run, at, first, onMove, playing }) {
+  const [ref, width] = useWidth(600);
   const { slots, limit_kw: limit } = run;
-  const left = 52;
-  const plot = Math.max(120, width - left - 8);
+  const last = slots.length - 1;
+  const phone = width < 480;
+  const height = phone ? 300 : 540;
+  const left = phone ? 18 : 30;
+  const right = phone ? 18 : 30;
+  const top = phone ? 64 : 72;
+  const bottom = 34;
 
-  const values = slots.flatMap((s) => [s.load_kw, s.after_kw, s.forecast_kw ?? s.load_kw]);
-  const low = Math.floor(Math.min(...values) / STEP) * STEP;
-  const high = Math.ceil((Math.max(...values, limit) + 200) / STEP) * STEP;
-  const x = (i) => left + (i / (slots.length - 1)) * plot;
-  const y = (kw) => TOP + ((high - kw) / (high - low)) * (HEIGHT - TOP - BOTTOM);
+  const high = Math.max(HIGH, ...slots.map((s) => s.load_kw + 300));
+  const low = Math.min(LOW, ...slots.slice(first).map((s) => s.after_kw - 300));
+  const x = (i) => left + ((i - first) / (last - first)) * (width - left - right);
+  const y = (kw) => top + ((high - kw) / (high - low)) * (height - top - bottom);
   const path = (points) =>
     points.map(([i, kw], n) => `${n ? 'L' : 'M'}${x(i).toFixed(1)} ${y(kw).toFixed(1)}`).join('');
 
-  const load = slots.map((s, i) => [i, s.load_kw]);
-  const after = slots.map((s, i) => [i, s.after_kw]);
-  const forecast = slots.flatMap((s, i) => (s.forecast_kw === null ? [] : [[i, s.forecast_kw]]));
-  const helped = slots.flatMap((s, i) => (s.removed_kw > 0 ? [i] : []));
-  const helpedPath = helped.length
-    ? after.slice(Math.max(0, helped[0] - 1), helped.at(-1) + 2)
-    : [];
-  const ticks = [];
-  for (let kw = low; kw <= high; kw += STEP) ticks.push(kw);
-  const hours = width < 560 ? [0, 12, 24, 36] : [0, 6, 12, 18, 24, 30, 36, 42];
+  const shown = slots.map((slot, i) => ({ ...slot, i })).slice(first);
+  const load = shown.map((s) => [s.i, s.load_kw]);
+  const after = shown.map((s) => [s.i, s.after_kw]);
+  const forecast = shown.filter((s) => s.forecast_kw !== null).map((s) => [s.i, s.forecast_kw]);
+  const parts = split(load, limit);
   const now = slots[at];
+  const peak = shown.reduce((best, s) => (s.load_kw > best.load_kw ? s : best));
+  const plan = 28;
+  const seen = (i) => !playing || at >= i;
 
   const move = (event) => {
-    if (event.type === 'pointermove' && event.pointerType !== 'mouse' && !event.buttons) return;
-    const box = ref.current.getBoundingClientRect();
-    const i = Math.round(((event.clientX - box.left - left) / plot) * (slots.length - 1));
-    onMove(Math.min(slots.length - 1, Math.max(0, i)));
+    if (event.type === 'pointermove' && !event.buttons) return;
+    const box = event.currentTarget.getBoundingClientRect();
+    const share = (event.clientX - box.left - left) / (width - left - right);
+    onMove(Math.min(last, Math.max(first, Math.round(first + share * (last - first)))));
   };
+
+  const drawing = (
+    <>
+      <path className="ground" d={`${path(after)}L${x(last)} ${height - bottom}L${x(first)} ${height - bottom}Z`} />
+      <path className="removed" d={`${path(load)}${path([...after].reverse()).replace('M', 'L')}Z`} />
+      {parts.map((part) => (
+        <path key={part.points[0][0]} className={part.over ? 'load over' : 'load'} d={path(part.points)} />
+      ))}
+    </>
+  );
 
   return (
     <figure className="chart" ref={ref}>
-      <figcaption>
-        <span className="key load">Load without help</span>
-        <span className="key over">Over the limit</span>
-        <span className="key after">Load after devices respond</span>
-        <span className="key forecast">Forecast made at {run.issued}</span>
-      </figcaption>
-      <svg
-        width={width}
-        height={HEIGHT}
-        aria-hidden="true"
-        onPointerDown={move}
-        onPointerMove={move}
-      >
-        {ticks.map((kw) => (
-          <g key={kw}>
-            <line className="grid" x1={left} x2={left + plot} y1={y(kw)} y2={y(kw)} />
-            <text x={left - 10} y={y(kw) + 4} textAnchor="end">
-              {number(kw)}
-            </text>
-          </g>
-        ))}
-        <text x={left - 10} y={12} textAnchor="end">
-          kW
-        </text>
-        {hours.map((i) => (
-          <text key={i} x={x(i)} y={HEIGHT - 8} textAnchor={i ? 'middle' : 'start'}>
-            {slots[i].time}
-          </text>
-        ))}
-
-        {helped.length > 0 && (
-          <path className="removed" d={`${path(load)}${path([...after].reverse()).replace('M', 'L')}Z`} />
+      <svg width={width} height={height} aria-hidden="true" onPointerDown={move} onPointerMove={move}>
+        <clipPath id="so-far">
+          <rect x="0" y="0" width={x(at)} height={height} />
+        </clipPath>
+        {playing ? (
+          <>
+            <g opacity="0.16">{drawing}</g>
+            <g clipPath="url(#so-far)">{drawing}</g>
+          </>
+        ) : (
+          drawing
         )}
-        <line className="limit" x1={left} x2={left + plot} y1={y(limit)} y2={y(limit)} />
-        <text className="limit-name" x={left + 6} y={y(limit) - 8}>
-          Feeder limit, {number(limit)} kW
+        <line className="limit" x1="0" x2={width} y1={y(limit)} y2={y(limit)} />
+        <text className="strong" x={left} y={y(limit) - 9}>
+          Limit {number(limit)} kW
         </text>
-        <path className="forecast" d={path(forecast)} />
-        <path className="load" d={path(load)} />
-        {helpedPath.length > 0 && <path className="after" d={path(helpedPath)} />}
-        {stretchesOver(slots, limit).map((points) => (
-          <path key={points[0][0]} className="over" d={path(points)} />
-        ))}
-
-        <line className="cursor" x1={x(at)} x2={x(at)} y1={TOP} y2={HEIGHT - BOTTOM} />
-        <circle className={now.load_kw > limit ? 'dot over' : 'dot load'} cx={x(at)} cy={y(now.load_kw)} r="5" />
-        {now.removed_kw > 0 && <circle className="dot after" cx={x(at)} cy={y(now.after_kw)} r="5" />}
+        {seen(plan) && <path className="forecast" d={path(forecast)} />}
+        <line className="plan" x1={x(plan)} x2={x(plan)} y1={y(limit) + 8} y2={height - bottom} />
+        <path className="forecast" d={`M${left} 19h24`} />
+        <text x={left + 31} y="24">
+          Forecast
+        </text>
+        <rect className="removed" x={left + 108} y="12" width="14" height="14" />
+        <text x={left + 129} y="24">
+          Taken off by devices
+        </text>
+        {peak.load_kw > limit && seen(peak.i) && (
+          <text className="strong over" x={x(peak.i)} y={Math.min(y(peak.load_kw), ...forecast.map(([, kw]) => y(kw))) - 14} textAnchor="middle">
+            {number(peak.load_kw)} kW without help
+          </text>
+        )}
+        <text className="inside" x={x(first) + 12} y={height - bottom - 10}>
+          Load
+        </text>
+        {shown
+          .filter((s) => s.i % (phone ? 6 : 4) === 0)
+          .map((s) => (
+            <text key={s.i} x={x(s.i)} y={height - 11} textAnchor="middle">
+              {s.time}
+            </text>
+          ))}
+        <line className="cursor" x1={x(at)} x2={x(at)} y1={y(now.after_kw)} y2={height - bottom} />
+        {seen(plan + 3) && (
+          <text className="inside halo" x={x(plan) + 7} y={height - bottom - 10}>
+            Plan made
+          </text>
+        )}
+        <circle className={now.load_kw > limit ? 'dot over' : 'dot'} cx={x(at)} cy={y(now.load_kw)} r="7" />
+        {now.removed_kw > 0 && <circle className="dot help" cx={x(at)} cy={y(now.after_kw)} r="7" />}
       </svg>
-      <input
-        type="range"
-        min="0"
-        max={slots.length - 1}
-        value={at}
-        onChange={(event) => onMove(Number(event.target.value))}
-        style={{ marginLeft: left - 10, width: plot + 20 }}
-        aria-label="Time of day"
-        aria-valuetext={`${now.time}, ${number(now.load_kw)} kW`}
-      />
     </figure>
   );
 }

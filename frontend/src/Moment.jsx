@@ -1,68 +1,79 @@
 import { carbon, number, pounds } from './format.js';
 
-/** Everything about the half hour the slider is on. */
-export default function Moment({ run, slot }) {
-  const gap = slot.after_kw - run.limit_kw;
+const KINDS = {
+  cold_store: ['Cold stores', 'paused'],
+  ev: ['EV chargers', 'paused'],
+  heat_pump: ['Heat pumps', 'paused'],
+  battery: ['Home batteries', 'feeding in'],
+  generator: ['Diesel generators', 'running'],
+};
+
+/** Who was asked to help in the half hour on screen, grouped by kind. */
+export default function Moment({ slot }) {
+  const groups = Object.entries(KINDS)
+    .map(([kind, [name, verb]]) => {
+      const uses = slot.uses.filter((use) => use.kind === kind);
+      const sum = (key) => uses.reduce((total, use) => total + use[key], 0);
+      return {
+        kind,
+        name,
+        verb,
+        uses,
+        kw: uses.reduce((total, use) => total + (use.responded ? use.kw : 0), 0),
+        cost: sum('cost_gbp'),
+        missed: uses.filter((use) => !use.responded),
+      };
+    })
+    .filter((group) => group.uses.length);
+
   return (
     <section className="moment">
-      <h2>At {slot.time}</h2>
-      <dl>
-        <div>
-          <dt>Load without help</dt>
-          <dd>
-            {number(slot.load_kw)} <small>kW</small>
-          </dd>
-        </div>
-        <div>
-          <dt>Taken off by devices</dt>
-          <dd>
-            {number(slot.removed_kw)} <small>kW</small>
-          </dd>
-        </div>
-        <div>
-          <dt>{gap > 0 ? 'Still over the limit by' : 'Room left under the limit'}</dt>
-          <dd className={gap > 0 ? 'bad' : undefined}>
-            {number(Math.abs(gap))} <small>kW</small>
-          </dd>
-        </div>
-        <div>
-          <dt>National grid carbon</dt>
-          <dd>
-            {number(slot.grid_carbon)} <small>g/kWh</small>
-          </dd>
-        </div>
-      </dl>
-      {slot.uses.length === 0 ? (
-        <p>No devices were asked to help in this half hour.</p>
+      <h2>Stepping in at {slot.time}</h2>
+      {groups.length === 0 ? (
+        <p>Nobody is needed in this half hour.</p>
       ) : (
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">Asked to help</th>
-              <th scope="col">Power</th>
-              <th scope="col">Cost</th>
-              <th scope="col">Carbon</th>
-            </tr>
-          </thead>
-          <tbody>
-            {slot.uses.map((use) => (
-              <tr key={use.id}>
-                <th scope="row">{use.name}</th>
-                <td>
-                  {use.kw} <small>kW</small>
-                </td>
-                {use.responded ? (
-                  <>
-                    <td>{pounds(use.cost_gbp)}</td>
-                    <td>{carbon(use.carbon_kg)}</td>
-                  </>
-                ) : (
-                  <td colSpan="2">Did not respond</td>
-                )}
-              </tr>
+        <>
+          <ul>
+            {groups.map((group) => (
+              <li key={group.kind}>
+                <details>
+                  <summary>
+                    <b>{number(group.kw)} kW</b>
+                    <span>
+                      {group.name}, {group.verb}
+                      <small>
+                        {group.uses.map((use) => (
+                          <i key={use.id} className={use.responded ? undefined : 'missed'}>
+                            {use.name.split(', ')[1]}
+                            {!use.responded && ' (no response)'}
+                          </i>
+                        ))}
+                      </small>
+                    </span>
+                    <span>{pounds(group.cost)}</span>
+                  </summary>
+                  <table>
+                    <tbody>
+                      {group.uses.map((use) => (
+                        <tr key={use.id}>
+                          <th scope="row">{use.name.split(', ')[1]}</th>
+                          <td>{use.kw} kW</td>
+                          <td>{use.responded ? pounds(use.cost_gbp) : 'No response'}</td>
+                          <td>{use.responded ? carbon(use.carbon_kg) : ''}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </details>
+              </li>
             ))}
-          </tbody>
-        </table>
+          </ul>
+          <p className="key">
+            <svg width="16" height="16" aria-hidden="true"><path d="M5 2v12M11 2v12" /></svg> paused
+            <svg width="16" height="16" aria-hidden="true"><path d="M8 15V3M3 8l5-5 5 5" /></svg> feeding in
+            <svg width="16" height="16" aria-hidden="true"><path d="m3 3 10 10m0-10L3 13" /></svg> no response
+          </p>
+        </>
       )}
     </section>
   );

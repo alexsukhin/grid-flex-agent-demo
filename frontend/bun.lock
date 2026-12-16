@@ -5,8 +5,8 @@
     "": {
       "name": "grid-flex",
       "dependencies": {
-        "@fontsource-variable/red-hat-display": "^5.3.1",
-        "@fontsource-variable/red-hat-text": "^5.3.1",
+        "@fontsource-variable/big-shoulders-display": "^5.3.1",
+        "@fontsource-variable/overpass": "^5.3.1",
         "react": "^19.3.1",
         "react-dom": "^19.3.1",
       },
@@ -17,9 +17,9 @@
     },
   },
   "packages": {
-    "@fontsource-variable/red-hat-display": ["@fontsource-variable/red-hat-display@5.3.1", "", {}, "sha512-2w7CPSrp5i+b2eNIJPuhrcsoIWw9HOF12OXxtPq9vru4HgpvwbVhIhvcUfrPF9BEtFyuxAVFWlQMbRUIF7ubOg=="],
+    "@fontsource-variable/big-shoulders-display": ["@fontsource-variable/big-shoulders-display@5.3.1", "", {}, "sha512-XtLy5T4cj9C2Z3pzWwUjb4NreRSYWZK/hN//MugVZn+8AYAMJUL+4JrBCX1GJ3nomv0lr8oMl8hJVM4RGLdwYA=="],
 
-    "@fontsource-variable/red-hat-text": ["@fontsource-variable/red-hat-text@5.3.1", "", {}, "sha512-FoeDBX6ocPCzMiUT+19YrfipfNbDw/xLKDYiDi0n7hmBPTvGP3muqm8t5nY4zMVTPMFB3G1w/wrR00d2LUNdCA=="],
+    "@fontsource-variable/overpass": ["@fontsource-variable/overpass@5.3.1", "", {}, "sha512-U3b+g98S8J5mNzrl/NhHfZSQTUiExVGJX1Qb8RGjVGWwbEHk0/YwOLioZiXCmBP1qGRqtY4l09lUye4LHPv6nw=="],
 
     "@oxc-project/types": ["@oxc-project/types@0.163.0", "", {}, "sha512-qhrnX/CaAe5hmDfzReWpZifJ7hJ7hfR4ChsDF355GjyoQAJjB2wXy5aFvJqpNCu1sEevUO45REl7JgtF1X+y8w=="],
 
