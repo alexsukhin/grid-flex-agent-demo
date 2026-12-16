@@ -1,4 +1,4 @@
-"""Print every number quoted in the README.  Usage: python scripts/measure.py"""
+"""Print every number quoted in docs/details.md.  Usage: python scripts/measure.py"""
 
 import itertools
 import random
