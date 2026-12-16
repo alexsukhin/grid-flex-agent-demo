@@ -58,7 +58,7 @@ export default function Town({ run, at }) {
         <circle
           className={dark ? 'moon' : 'sun'}
           r={phone ? 15 : 22}
-          cx={width * (0.42 + 0.5 * share)}
+          cx={width * (phone ? 0.66 + 0.27 * share : 0.42 + 0.5 * share)}
           cy={(phone ? 92 : 112) - Math.sin(Math.PI * share) * 58}
         />
         {Array.from({ length: rows }, (_, row) => {

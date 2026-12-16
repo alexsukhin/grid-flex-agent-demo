@@ -30,7 +30,7 @@ export default function Moment({ slot }) {
     <section className="moment">
       <h2>Stepping in at {slot.time}</h2>
       {groups.length === 0 ? (
-        <p>Nobody is needed in this half hour.</p>
+        <p>Nobody is called in this half hour.</p>
       ) : (
         <>
           <ul>

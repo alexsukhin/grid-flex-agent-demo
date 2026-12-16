@@ -19,7 +19,12 @@ const STEP_MS = 420;
 
 /** Start on the busiest half hour, where there is something to see. */
 const busiest = (slots) =>
-  slots.reduce((best, slot, i) => (slot.load_kw > slots[best].load_kw ? i : best), 0);
+  slots.reduce((best, s, i) => (i > FIRST && s.load_kw > slots[best].load_kw ? i : best), FIRST);
+
+function timeOver({ over_before: before, over_after: after }) {
+  if (!before) return 'None';
+  return after === before ? `${before / 2} h, unchanged` : `${before / 2} h, cut to ${after / 2} h`;
+}
 
 export default function App() {
   const [source, setSource] = useState('recorded');
@@ -27,8 +32,7 @@ export default function App() {
   const [settings, setSettings] = useState({ day: null, carbon_price: 100, margin_pct: 3, seed: 2 });
   const [run, setRun] = useState(null);
   const [test, setTest] = useState(null);
-  const [canReword, setCanReword] = useState(false);
-  const [at, setAt] = useState(0);
+  const [at, setAt] = useState(FIRST);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [attempt, setAttempt] = useState(0);
@@ -67,7 +71,6 @@ export default function App() {
         const dates = list.days.map((d) => d.date);
         setDays(dates);
         setTest(result);
-        setCanReword(list.reword);
         // The busiest recorded day, or the latest live one.
         const first = source === 'recorded' ? '2026-12-07' : dates.at(-1);
         setSettings((s) => ({ ...s, day: dates.includes(first) ? first : dates.at(-1) }));
@@ -88,13 +91,8 @@ export default function App() {
     get('run', { source, ...settings }, control.signal)
       .then((result) => {
         setRun(result);
-        setAt((now) => (now === 0 || result.date !== run?.date ? busiest(result.slots) : now));
+        setAt((now) => (result.date !== run?.date ? busiest(result.slots) : now));
         setLoading(false);
-        if (canReword) {
-          get('reword', { source, ...settings }, control.signal)
-            .then(({ text }) => text && setRun({ ...result, text }))
-            .catch(() => {}); // the plain sentences stay
-        }
       })
       .catch((e) => {
         if (e.name === 'AbortError') return;
@@ -124,10 +122,13 @@ export default function App() {
       <header>
         <div className="bar">
           <p className="name">Grid Flex</p>
+          <p className="status" role="status">
+            {loading && run && 'Planning…'}
+          </p>
           <label>
             <span className="hidden">Day</span>
             <select value={settings.day ?? ''} onChange={set('day')} disabled={!days}>
-              {!days && <option value="">Loading</option>}
+              {!days && <option value="">{error ? 'No days' : 'Loading'}</option>}
               {days?.map((date) => (
                 <option key={date} value={date}>
                   {dayName(date, { weekday: 'long', day: 'numeric', month: 'short' })}
@@ -139,7 +140,10 @@ export default function App() {
         {run ? <Story run={run} /> : <h1>{error ? 'The plan could not load.' : 'Planning the day…'}</h1>}
         {error && (
           <div role="alert">
-            <p>{error}</p>
+            <p>
+              {error}
+              {run && ` This is still the plan for ${dayName(run.date)}.`}
+            </p>
             <button type="button" onClick={() => setAttempt((n) => n + 1)}>
               Try again
             </button>
@@ -151,6 +155,8 @@ export default function App() {
           </div>
         )}
       </header>
+
+      {!run && !error && <div className="stage waiting" />}
 
       {run && (
         <>
@@ -170,13 +176,13 @@ export default function App() {
               type="range"
               min={FIRST}
               max={LAST}
-              value={Math.max(FIRST, at)}
+              value={at}
               onChange={(event) => move(Number(event.target.value))}
               style={{ '--strip': strip(FIRST, LAST) }}
               aria-label="Time of day"
               aria-valuetext={`${slot.time}, ${number(slot.after_kw)} kW`}
             />
-            <output>{slot.time}</output>
+            <output aria-live="off">{slot.time}</output>
           </div>
 
           <div className="below">
@@ -186,14 +192,20 @@ export default function App() {
               <dl>
                 <div>
                   <dt>Time over the limit</dt>
-                  <dd>
-                    {run.summary.over_before / 2} h, cut to {run.summary.over_after / 2} h
-                  </dd>
+                  <dd>{timeOver(run.summary)}</dd>
                 </div>
                 <div>
                   <dt>Paid to device owners</dt>
-                  <dd>{pounds(run.summary.cost_gbp)}</dd>
+                  <dd>{run.summary.cost_gbp ? pounds(run.summary.cost_gbp) : 'Nothing'}</dd>
                 </div>
+                {run.summary.missed > 0 && (
+                  <div>
+                    <dt>Requests not answered</dt>
+                    <dd>
+                      {run.summary.missed} of {run.summary.asked}
+                    </dd>
+                  </div>
+                )}
                 <div>
                   <dt>Carbon</dt>
                   <dd>{carbon(run.summary.carbon_kg)}</dd>
@@ -204,6 +216,12 @@ export default function App() {
                 intensity. <strong>Simulated:</strong> the feeder, the {run.summary.fleet} devices,
                 their prices and whether they respond.
               </p>
+              {run.solver.timed_out && (
+                <p>
+                  The planner ran out of time. A better plan could cost up to {run.solver.gap_pct}%
+                  less.
+                </p>
+              )}
             </section>
           </div>
 
@@ -275,9 +293,10 @@ export default function App() {
               <summary>Every half hour as a table</summary>
               <div className="scroll">
                 <table>
+                  <caption>Times are UTC. Power is in kW. Bold rows went over the limit.</caption>
                   <thead>
                     <tr>
-                      <th scope="col">UTC</th>
+                      <th scope="col">Time</th>
                       <th scope="col">Forecast</th>
                       <th scope="col">Load</th>
                       <th scope="col">Taken off</th>
@@ -286,7 +305,7 @@ export default function App() {
                   </thead>
                   <tbody>
                     {run.slots.map((s) => (
-                      <tr key={s.time}>
+                      <tr key={s.time} className={s.after_kw > run.limit_kw ? 'used' : undefined}>
                         <th scope="row">{s.time}</th>
                         <td>{s.forecast_kw === null ? '–' : number(s.forecast_kw)}</td>
                         <td>{number(s.load_kw)}</td>

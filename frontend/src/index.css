@@ -109,6 +109,17 @@ h1 em {
   color: #fff;
 }
 
+.status {
+  flex: 1;
+  padding-right: 18px;
+  text-align: right;
+}
+
+.waiting {
+  min-height: 540px;
+  background: linear-gradient(90deg, #2f6d78 50%, var(--paper) 50%);
+}
+
 .stale .stage,
 .stale .below {
   opacity: 0.6;
@@ -431,7 +442,7 @@ input[type='range']::-moz-range-thumb {
 
 .result {
   padding-right: var(--edge) !important;
-  background: var(--help);
+  background: #117f62;
   color: #fff;
 }
 
@@ -482,6 +493,11 @@ ul {
 
 .moment .missed {
   color: #b92c12;
+}
+
+.moment td {
+  padding-left: 10px;
+  white-space: nowrap;
 }
 
 .key {
@@ -587,6 +603,11 @@ th:first-child {
   text-align: left;
 }
 
+caption {
+  padding-bottom: 10px;
+  text-align: left;
+}
+
 thead th {
   border: 0;
   font-size: 15px;
@@ -622,15 +643,13 @@ footer {
     padding-bottom: 22px;
   }
 
-  h1 {
-    margin-top: 18px;
+  .waiting {
+    min-height: 780px;
+    background: linear-gradient(#2f6d78 62%, var(--paper) 62%);
   }
 
-  .town figcaption {
-    left: auto;
-    right: 20px;
-    top: 14px;
-    justify-items: end;
+  h1 {
+    margin-top: 18px;
   }
 
   .town figcaption strong {
